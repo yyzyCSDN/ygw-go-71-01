@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>温室环控与灌溉控制台</title>
+<style>
+body { font-family: "Microsoft YaHei", sans-serif; margin: 0; background: #f3f6f4; color: #233; }
+header { background: #1d5c3a; color: #fff; padding: 14px 24px; }
+main { padding: 20px 24px; max-width: 1100px; margin: 0 auto; }
+section { background: #fff; border-radius: 8px; padding: 16px 18px; margin-bottom: 18px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+h2 { margin: 0 0 10px; font-size: 16px; color: #1d5c3a; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { border-bottom: 1px solid #e5ece7; padding: 7px 8px; text-align: left; }
+button { background: #1d5c3a; color: #fff; border: 0; border-radius: 4px; padding: 7px 14px; cursor: pointer; }
+button:hover { background: #2a7a4c; }
+input, select { padding: 6px 8px; border: 1px solid #c5d2c9; border-radius: 4px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+.on { background: #d8f3e2; color: #1d6b3c; }
+.off { background: #f2e7d8; color: #8a5a1c; }
+</style>
+</head>
+<body>
+<header><h1>温室环控与灌溉调度控制台</h1></header>
+<main>
+<section>
+<h2>季节切换</h2>
+<div class="row">
+<select id="season"><option value="spring">春</option><option value="summer">夏</option><option value="autumn">秋</option><option value="winter">冬</option></select>
+<button onclick="setSeason()">切换季节</button>
+<button onclick="refreshStatus()">刷新状态</button>
+</div>
+</section>
+<section>
+<h2>种植区状态</h2>
+<table id="zones"><thead><tr><th>分区</th><th>季节</th><th>模式</th><th>风机</th><th>湿帘</th><th>补光</th><th>天窗</th><th>加温</th><th>阀门</th><th>异常</th></tr></thead><tbody></tbody></table>
+</section>
+<section>
+<h2>灌溉调度</h2>
+<table id="routes"><thead><tr><th>分区</th><th>作物</th><th>水量(L)</th><th>湿度目标</th><th>间隔(h)</th><th>下次灌溉</th></tr></thead><tbody></tbody></table>
+</section>
+<section>
+<h2>操作</h2>
+<div class="row">
+<input id="zone" placeholder="zone-a">
+<input id="crop" placeholder="作物">
+<button onclick="rotateCrop()">改种</button>
+<button onclick="irrigate()">立即灌溉</button>
+<button onclick="recover()">恢复调度</button>
+</div>
+</section>
+<section>
+<h2>传感器校准</h2>
+<div class="row">
+<input id="sensor" placeholder="sensor-zone-a">
+<input id="slope" type="number" step="0.1" value="1.0" placeholder="斜率">
+<input id="offset" type="number" step="0.1" value="0.0" placeholder="偏移">
+<button onclick="calibrate()">校准</button>
+</div>
+</section>
+<section>
+<h2>灌溉记录</h2>
+<table id="records"><thead><tr><th>编号</th><th>分区</th><th>开始</th><th>完成</th><th>水量(L)</th><th>状态</th></tr></thead><tbody></tbody></table>
+</section>
+</main>
+<script>
+async function api(path, options) {
+  const resp = await fetch(path, options);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    alert(data.error || resp.statusText);
+    throw new Error(data.error || resp.statusText);
+  }
+  return data;
+}
+function badge(open) {
+  return open ? '<span class="badge on">开</span>' : '<span class="badge off">关</span>';
+}
+async function refreshStatus() {
+  const data = await api("/api/status");
+  const zoneRows = document.querySelector("#zones tbody");
+  zoneRows.innerHTML = "";
+  for (const zone of data.zones || []) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td>" + zone.id + "</td><td>" + zone.season + "</td><td>" + zone.mode + "</td>" +
+      "<td>" + badge(zone.devices.fan) + "</td><td>" + badge(zone.devices.pad) + "</td>" +
+      "<td>" + badge(zone.devices.light) + "</td><td>" + badge(zone.devices.skylight) + "</td>" +
+      "<td>" + badge(zone.devices.heater) + "</td><td>" + badge(zone.valve_open) + "</td>" +
+      "<td>" + (zone.degraded ? "是" : "否") + "</td>";
+    zoneRows.appendChild(tr);
+  }
+  const routeRows = document.querySelector("#routes tbody");
+  routeRows.innerHTML = "";
+  for (const route of data.routes || []) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td>" + route.zone_id + "</td><td>" + route.crop + "</td><td>" + route.water_target_l.toFixed(1) + "</td>" +
+      "<td>" + route.moisture_target + "</td><td>" + route.interval_hours + "</td><td>" + new Date(route.next_run).toLocaleString() + "</td>";
+    routeRows.appendChild(tr);
+  }
+  const recordRows = document.querySelector("#records tbody");
+  recordRows.innerHTML = "";
+  for (const record of (data.records || []).slice(-10)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td>" + record.id + "</td><td>" + record.zone_id + "</td><td>" + new Date(record.started_at).toLocaleString() + "</td>" +
+      "<td>" + new Date(record.finished_at).toLocaleString() + "</td><td>" + record.volume_l.toFixed(1) + "</td><td>" + record.status + "</td>";
+    recordRows.appendChild(tr);
+  }
+}
+async function setSeason() {
+  const season = document.querySelector("#season").value;
+  await api("/api/seasons", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ season }) });
+  refreshStatus();
+}
+async function rotateCrop() {
+  const zone = document.querySelector("#zone").value;
+  const crop = document.querySelector("#crop").value;
+  await api("/api/zones/" + encodeURIComponent(zone) + "/rotate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ crop, moisture_target: 52, volume_per_m2: 3.5, interval_hours: 8 }) });
+  refreshStatus();
+}
+async function irrigate() {
+  const zone = document.querySelector("#zone").value;
+  await api("/api/irrigate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zone_id: zone }) });
+  refreshStatus();
+}
+async function calibrate() {
+  const sensorId = document.querySelector("#sensor").value;
+  const slope = parseFloat(document.querySelector("#slope").value);
+  const offset = parseFloat(document.querySelector("#offset").value);
+  await api("/api/calibrate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sensor_id: sensorId, slope, offset }) });
+  refreshStatus();
+}
+async function recover() {
+  await api("/api/recover", { method: "POST" });
+  refreshStatus();
+}
+refreshStatus();
+</script>
+</body>
+</html>
