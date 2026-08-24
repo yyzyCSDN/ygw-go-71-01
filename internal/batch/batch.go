@@ -46,7 +46,6 @@ func NewManager(router RouteBuilder, climate SeasonHandler) *Manager {
 func (m *Manager) ReplacePlan(zoneID, crop string, moistureTarget, volumePerM2, evapFactor float64, intervalHours int) (model.CropPlan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	previous, hadPrevious := m.plans[zoneID]
 	next := model.CropPlan{
 		ZoneID:         zoneID,
 		Crop:           crop,
@@ -59,11 +58,10 @@ func (m *Manager) ReplacePlan(zoneID, crop string, moistureTarget, volumePerM2, 
 		return model.CropPlan{}, err
 	}
 	m.plans[zoneID] = next
-	if hadPrevious {
-		_, _ = m.router.RebuildRoutes(previous)
-	} else {
-		_, _ = m.router.RebuildRoutes(next)
-	}
+	// 改种后必须用新作物方案重建灌溉调度，否则阀门仍按旧作物参数
+	// （更高的湿度目标/水量）浇水，会将新作物灌烂根。无论是否已有
+	// 旧档案，调度都应跟随当前方案。
+	_, _ = m.router.RebuildRoutes(next)
 	m.revisions[zoneID] = append(m.revisions[zoneID], next)
 	m.log.Record(next)
 	return next, nil
