@@ -18,29 +18,57 @@ type DeviceDriver interface {
 }
 
 type SimDriver struct {
-	mu      sync.RWMutex
-	devices map[string]model.Devices
-	failing map[string]bool
+	mu        sync.RWMutex
+	devices   map[string]model.Devices
+	failing   map[string]bool
+	transient map[string]int // remaining transient faults per kind
+	calls     map[string]int // total invocations per kind (test observation)
 }
 
 func NewSimDriver() *SimDriver {
 	return &SimDriver{
-		devices: make(map[string]model.Devices),
-		failing: make(map[string]bool),
+		devices:   make(map[string]model.Devices),
+		failing:   make(map[string]bool),
+		transient: make(map[string]int),
+		calls:     make(map[string]int),
 	}
 }
 
+// SetFailing toggles a permanent failure for the given device kind.
 func (d *SimDriver) SetFailing(kind string, failing bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.failing[kind] = failing
 }
 
-func (d *SimDriver) fail(kind string) error {
+// SetTransient configures a transient fault budget: the next count calls for
+// the given device kind return an error, after which the device recovers. This
+// lets callers exercise Apply's retry path without simulating a permanent
+// outage.
+func (d *SimDriver) SetTransient(kind string, count int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.transient[kind] = count
+}
+
+// Calls reports how many device-kind operations have been invoked, making retry
+// behaviour observable from tests.
+func (d *SimDriver) Calls(kind string) int {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
+	return d.calls[kind]
+}
+
+func (d *SimDriver) fail(kind string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls[kind]++
 	if d.failing[kind] {
 		return fmt.Errorf("device %s failed", kind)
+	}
+	if d.transient[kind] > 0 {
+		d.transient[kind]--
+		return fmt.Errorf("device %s failed (transient)", kind)
 	}
 	return nil
 }

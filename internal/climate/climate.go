@@ -1,6 +1,7 @@
 package climate
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -14,15 +15,21 @@ type ReadingSource interface {
 }
 
 type Controller struct {
-	mu       sync.RWMutex
-	season   model.Season
-	profiles map[model.Season]model.SeasonProfile
-	driver   DeviceDriver
-	states   *stateTable
-	source   ReadingSource
-	calib    map[string]model.Calibration
-	zones    map[string]model.Zone
+	mu        sync.RWMutex
+	season    model.Season
+	profiles  map[model.Season]model.SeasonProfile
+	driver    DeviceDriver
+	states    *stateTable
+	source    ReadingSource
+	calib     map[string]model.Calibration
+	zones     map[string]model.Zone
+	retries   int
 }
+
+// deviceRetries is the number of retry attempts Apply makes when a device
+// command fails before treating the device as degraded. Each attempt is one
+// additional invocation of the underlying driver call.
+const deviceRetries = 3
 
 func NewController(driver DeviceDriver, source ReadingSource) *Controller {
 	return &Controller{
@@ -33,7 +40,19 @@ func NewController(driver DeviceDriver, source ReadingSource) *Controller {
 		source:   source,
 		calib:    make(map[string]model.Calibration),
 		zones:    make(map[string]model.Zone),
+		retries:  deviceRetries,
 	}
+}
+
+// SetDeviceRetries overrides the retry count used by Apply. A value of 0 means
+// each device command is attempted once with no retries.
+func (c *Controller) SetDeviceRetries(retries int) {
+	if retries < 0 {
+		retries = 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retries = retries
 }
 
 func (c *Controller) BindZone(zone model.Zone) error {
@@ -145,28 +164,126 @@ func (c *Controller) Evaluate(zoneID string) (model.Devices, error) {
 	return c.decide(profile, *reading, current), nil
 }
 
+// Apply drives the zone's hardware toward `next`, retrying each device command
+// when the driver reports a failure. Unlike a best-effort fire-and-forget, it:
+//
+//   - starts from the zone's last-known device state so that a failed command
+//     leaves the recorded state reflecting what the hardware is actually in,
+//     not what was wished for;
+//   - records only the devices whose commands ultimately succeeded, keeping the
+//     failed ones at their prior value so the console cannot report a device as
+//     on when it never started;
+//   - marks the zone Degraded and returns a wrapped model.ErrDeviceFailed so the
+//     failure is surfaced to the control cycle and alarm path rather than
+//     swallowed as success.
+//
+// A device that cannot be brought to its target state does not abort the rest:
+// the fan failing to start must still allow the skylight to open. The aggregate
+// error is returned so callers can log and alarm, but the persisted state is
+// always the truthful intersection of intent and outcome.
 func (c *Controller) Apply(zoneID string, next model.Devices) error {
-	if next.Fan {
-		_ = c.driver.StartFan(zoneID)
-	} else {
-		_ = c.driver.StopFan(zoneID)
+	c.mu.RLock()
+	retries := c.retries
+	c.mu.RUnlock()
+
+	// Start from the last-applied state so a failed command keeps the device at
+	// its real prior value rather than the (unreachable) target.
+	applied, hasState := c.states.Get(zoneID)
+	if !hasState {
+		applied = ZoneState{ZoneID: zoneID}
 	}
-	if next.Pad {
-		_ = c.driver.StartPad(zoneID)
-	} else {
-		_ = c.driver.StopPad(zoneID)
+	devices := applied.Devices
+
+	var errs []error
+
+	devices.Fan = c.applyFan(zoneID, next.Fan, devices.Fan, retries, &errs)
+	devices.Pad = c.applyPad(zoneID, next.Pad, devices.Pad, retries, &errs)
+	if light, ok := c.applyToggle("light", func(on bool) error {
+		return c.driver.SetLight(zoneID, on)
+	}, next.Light, devices.Light, retries, &errs); ok {
+		devices.Light = light
 	}
-	_ = c.driver.SetLight(zoneID, next.Light)
-	_ = c.driver.SetSkylight(zoneID, next.Skylight)
-	_ = c.driver.SetHeater(zoneID, next.Heater)
+	if skylight, ok := c.applyToggle("skylight", func(open bool) error {
+		return c.driver.SetSkylight(zoneID, open)
+	}, next.Skylight, devices.Skylight, retries, &errs); ok {
+		devices.Skylight = skylight
+	}
+	if heater, ok := c.applyToggle("heater", func(on bool) error {
+		return c.driver.SetHeater(zoneID, on)
+	}, next.Heater, devices.Heater, retries, &errs); ok {
+		devices.Heater = heater
+	}
+
+	degraded := len(errs) > 0
 	state := ZoneState{
-		ZoneID:  zoneID,
-		Season:  c.Season(),
-		Devices: next,
-		Mode:    c.modeFor(next),
+		ZoneID:   zoneID,
+		Season:   c.Season(),
+		Devices:  devices,
+		Mode:     c.modeFor(devices),
+		Degraded: degraded,
 	}
 	c.states.Put(state)
+
+	if degraded {
+		return fmt.Errorf("apply %s: %w: %v", zoneID, model.ErrDeviceFailed, errors.Join(errs...))
+	}
 	return nil
+}
+
+// applyFan drives the fan toward `on`, retrying on failure. It returns the fan
+// state that was actually achieved: the target when the command succeeded, or
+// the prior value when every attempt failed. Any failure is recorded via errs.
+func (c *Controller) applyFan(zoneID string, on, prior bool, retries int, errs *[]error) bool {
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		var err error
+		if on {
+			err = c.driver.StartFan(zoneID)
+		} else {
+			err = c.driver.StopFan(zoneID)
+		}
+		if err == nil {
+			return on
+		}
+		lastErr = err
+	}
+	*errs = append(*errs, fmt.Errorf("fan->%v: %w", on, lastErr))
+	return prior
+}
+
+func (c *Controller) applyPad(zoneID string, on, prior bool, retries int, errs *[]error) bool {
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		var err error
+		if on {
+			err = c.driver.StartPad(zoneID)
+		} else {
+			err = c.driver.StopPad(zoneID)
+		}
+		if err == nil {
+			return on
+		}
+		lastErr = err
+	}
+	*errs = append(*errs, fmt.Errorf("pad->%v: %w", on, lastErr))
+	return prior
+}
+
+// applyToggle drives a generic boolean device (light, skylight, heater) toward
+// `target`. It returns the achieved value and true when the device is
+// controllable; when every attempt fails it returns the prior value and false so
+// the caller keeps the recorded state unchanged for that device.
+func (c *Controller) applyToggle(kind string, invoke func(bool) error, target, prior bool, retries int, errs *[]error) (bool, bool) {
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		if err := invoke(target); err == nil {
+			return target, true
+		} else {
+			lastErr = err
+		}
+	}
+	*errs = append(*errs, fmt.Errorf("%s->%v: %w", kind, target, lastErr))
+	return prior, false
 }
 
 func (c *Controller) decide(profile model.SeasonProfile, reading model.Reading, current model.Devices) model.Devices {

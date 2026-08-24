@@ -18,4 +18,5 @@ var (
 	ErrSessionClosed  = errors.New("valve session is closed")
 	ErrWriteback      = errors.New("writeback failed")
 	ErrVersionConflict = errors.New("writeback version conflict")
+	ErrDeviceFailed   = errors.New("device command failed")
 )
