@@ -115,6 +115,12 @@ func (c *Controller) Evaluate(zoneID string) (model.Devices, error) {
 	if err != nil {
 		return model.Devices{}, err
 	}
+	if reading == nil {
+		// No reading available for this zone (e.g. sensor has no data yet).
+		// Return an explicit empty result instead of dereferencing a nil
+		// pointer and panicking the whole control loop.
+		return model.Devices{}, model.ErrNoReading
+	}
 	c.mu.RLock()
 	profile, ok := c.profiles[c.season]
 	c.mu.RUnlock()

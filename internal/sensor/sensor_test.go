@@ -1,6 +1,7 @@
 package sensor
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -36,4 +37,55 @@ func TestSensorReadCalibrated(t *testing.T) {
 	if reading.ZoneID != "zone-a" || reading.CalibVersion == 0 {
 		t.Fatalf("reading metadata missing: %+v", reading)
 	}
+}
+
+// TestSensorReadNoDataDoesNotReturnNilNil guards against the original crash:
+// a sensor with no data must surface an explicit error instead of the
+// ambiguous (nil, nil) that left callers dereferencing a nil pointer.
+func TestSensorReadNoDataDoesNotReturnNilNil(t *testing.T) {
+	t.Run("unbound zone", func(t *testing.T) {
+		sens := NewSensor(0)
+		_, err := sens.Read("zone-a")
+		if !errors.Is(err, model.ErrNoReading) {
+			t.Fatalf("err = %v, want ErrNoReading", err)
+		}
+	})
+
+	t.Run("bound sensor with no reading", func(t *testing.T) {
+		sens := NewSensor(0)
+		sens.Bind("zone-a", "sensor-a")
+		_, err := sens.Read("zone-a")
+		if !errors.Is(err, model.ErrNoReading) {
+			t.Fatalf("err = %v, want ErrNoReading", err)
+		}
+	})
+
+	t.Run("stale reading", func(t *testing.T) {
+		sens := NewSensor(time.Millisecond)
+		sens.Bind("zone-a", "sensor-a")
+		sens.Register(model.Reading{
+			SensorID: "sensor-a",
+			ZoneID:   "zone-a",
+			TakenAt:  time.Now().UTC().Add(-time.Minute),
+		})
+		_, err := sens.Read("zone-a")
+		if !errors.Is(err, model.ErrStaleReading) {
+			t.Fatalf("err = %v, want ErrStaleReading", err)
+		}
+	})
+
+	t.Run("uncalibrated sensor", func(t *testing.T) {
+		sens := NewSensor(0)
+		sens.Bind("zone-a", "sensor-a")
+		sens.Register(model.Reading{
+			SensorID: "sensor-a",
+			ZoneID:   "zone-a",
+			TempC:    20, HumidityPct: 50,
+			TakenAt: time.Now().UTC(),
+		})
+		_, err := sens.Read("zone-a")
+		if !errors.Is(err, model.ErrUnknownSensor) {
+			t.Fatalf("err = %v, want ErrUnknownSensor", err)
+		}
+	})
 }

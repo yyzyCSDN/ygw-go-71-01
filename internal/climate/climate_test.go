@@ -24,6 +24,26 @@ func (f *fakeSource) Read(zoneID string) (*model.Reading, error) {
 	return &copied, nil
 }
 
+// nilReadingSource models a sensor that reports no data by returning a nil
+// pointer with no error — the shape that used to panic Evaluate.
+type nilReadingSource struct{}
+
+func (nilReadingSource) Read(zoneID string) (*model.Reading, error) { return nil, nil }
+
+func TestEvaluateNoReadingDoesNotPanic(t *testing.T) {
+	controller := NewController(NewSimDriver(), nilReadingSource{})
+	if err := controller.BindZone(model.NewZone("zone-a", "东区", 1200)); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	devices, err := controller.Evaluate("zone-a")
+	if err == nil {
+		t.Fatalf("expected error for nil reading, got devices %+v", devices)
+	}
+	if devices != (model.Devices{}) {
+		t.Fatalf("expected empty devices, got %+v", devices)
+	}
+}
+
 func TestEvaluateCoolingDecision(t *testing.T) {
 	driver := NewSimDriver()
 	source := &fakeSource{

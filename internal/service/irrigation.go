@@ -14,6 +14,11 @@ func (s *Service) IrrigationCycle() (int, error) {
 		if err != nil {
 			continue
 		}
+		if reading == nil {
+			// No reading available for this zone; skip it rather than
+			// dereferencing a nil pointer and panicking.
+			continue
+		}
 		due, err := s.Irrig.ScheduleFromMoisture(*reading)
 		if err != nil {
 			return irrigated, err

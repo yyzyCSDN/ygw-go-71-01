@@ -103,24 +103,26 @@ func (s *Sensor) Read(zoneID string) (*model.Reading, error) {
 	}
 	sensorID, ok := s.sensorIDForZone(zoneID)
 	if !ok {
-		return nil, nil
+		// No sensor bound for this zone: return an explicit empty result so
+		// callers never receive a nil pointer they might dereference.
+		return nil, model.ErrNoReading
 	}
 	raw, ok := s.registry.Get(sensorID)
 	if !ok {
-		return nil, nil
+		return nil, model.ErrNoReading
 	}
 	now := time.Now().UTC()
 	if s.maxAge > 0 && raw.IsStale(now, s.maxAge) {
-		return nil, nil
+		return nil, model.ErrStaleReading
 	}
 	calib, err := s.calib.Lookup(sensorID)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	temp := calib.Apply(raw.TempC)
 	humidity := calib.Apply(raw.HumidityPct)
 	if !isFinite(temp) || !isFinite(humidity) {
-		return nil, nil
+		return nil, model.ErrNoReading
 	}
 	reading := &model.Reading{
 		SensorID:     sensorID,
