@@ -134,12 +134,23 @@ func (m *Manager) NoteIrrigated(zoneID string, at time.Time) {
 func (m *Manager) Writeback(entries []model.ScheduleEntry) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	replaced := make(map[string]model.ScheduleEntry, len(entries))
-	for _, entry := range entries {
-		replaced[entry.ZoneID] = entry
+	if m.sched == nil {
+		m.sched = make(map[string]model.ScheduleEntry)
 	}
-	m.sched = replaced
-	return len(entries), nil
+	applied := 0
+	for _, entry := range entries {
+		current, ok := m.sched[entry.ZoneID]
+		// Merge by version: keep the latest batch's record for a zone and
+		// never let a stale writeback clobber it. Zones absent from this
+		// writeback (e.g. boundary zones that just advanced past NextRun)
+		// are preserved rather than wiped.
+		if ok && entry.Version < current.Version {
+			continue
+		}
+		m.sched[entry.ZoneID] = entry
+		applied++
+	}
+	return applied, nil
 }
 
 func (m *Manager) SchedCount() int {

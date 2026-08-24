@@ -194,13 +194,14 @@ func (s *Scheduler) SyncSchedToBatch() (int, error) {
 	if s.batch == nil {
 		return 0, model.ErrNotReady
 	}
-	now := time.Now().UTC()
-	var entries []model.ScheduleEntry
-	for _, route := range s.Routes() {
-		if route.Expired(now) {
-			entries = append(entries, route)
-		}
-	}
+	// Forward the full schedule so every zone — including boundary zones
+	// that just advanced past NextRun — is merged back into the batch's
+	// schedule table. Filtering down to only Expired entries drops the
+	// non-due boundary zones, and the batch's old full-replace writeback
+	// then wiped them, so they no longer participated in scheduling and
+	// growth grew uneven. The writeback now merges by version, but we
+	// still send the complete set so nothing is silently dropped.
+	entries := s.Routes()
 	return s.batch.Writeback(entries)
 }
 
