@@ -89,3 +89,23 @@ func TestApplyHappyPath(t *testing.T) {
 		t.Fatalf("mode = %s, want cooling", current.Mode)
 	}
 }
+
+func TestOnCalibrationSyncsCoefficients(t *testing.T) {
+	driver := NewSimDriver()
+	source := &fakeSource{
+		reading: &model.Reading{TempC: 25, HumidityPct: 60, CO2Ppm: 750, TakenAt: time.Now().UTC(), CalibVersion: 1},
+	}
+	controller := NewController(driver, source)
+	_ = controller.BindZone(model.NewZone("zone-a", "东区", 1200))
+	entry := model.Calibration{SensorID: "sensor-a", Slope: 1.5, Offset: 2.0, Version: 7}
+	if err := controller.OnCalibration(entry); err != nil {
+		t.Fatalf("on calibration: %v", err)
+	}
+	got, ok := controller.Calibration("sensor-a")
+	if !ok {
+		t.Fatal("calibration not synced to controller")
+	}
+	if got.Version != 7 || got.Slope != 1.5 || got.Offset != 2.0 {
+		t.Fatalf("synced calibration = %+v, want %+v", got, entry)
+	}
+}

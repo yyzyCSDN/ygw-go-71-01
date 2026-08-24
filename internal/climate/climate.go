@@ -47,6 +47,9 @@ func (c *Controller) BindZone(zone model.Zone) error {
 }
 
 func (c *Controller) OnCalibration(entry model.Calibration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calib[entry.SensorID] = entry
 	return nil
 }
 

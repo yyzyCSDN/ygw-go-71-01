@@ -37,3 +37,32 @@ func TestSensorReadCalibrated(t *testing.T) {
 		t.Fatalf("reading metadata missing: %+v", reading)
 	}
 }
+
+type captureSubscriber struct {
+	got []model.Calibration
+}
+
+func (c *captureSubscriber) OnCalibration(entry model.Calibration) error {
+	c.got = append(c.got, entry)
+	return nil
+}
+
+func TestCalibrateNotifiesSubscriber(t *testing.T) {
+	sens := NewSensor(0)
+	sub := &captureSubscriber{}
+	sens.Subscribe(sub)
+	entry, err := sens.Calibrate("sensor-a", 1.5, 2.0)
+	if err != nil {
+		t.Fatalf("calibrate: %v", err)
+	}
+	if len(sub.got) != 1 {
+		t.Fatalf("subscriber notified %d times, want 1", len(sub.got))
+	}
+	if sub.got[0].Version != entry.Version {
+		t.Fatalf("notified version = %d, want %d", sub.got[0].Version, entry.Version)
+	}
+	history := sens.CalibrationHistory("sensor-a", 10)
+	if len(history) != 1 || history[0].Version != entry.Version {
+		t.Fatalf("history = %+v, want entry %d", history, entry.Version)
+	}
+}

@@ -58,7 +58,22 @@ func (s *Sensor) Calibrate(sensorID string, slope, offset float64) (model.Calibr
 	if err := s.calib.Add(entry); err != nil {
 		return model.Calibration{}, err
 	}
+	s.recordAndPublish(entry)
 	return entry, nil
+}
+
+// recordAndPublish appends the calibration to the history and notifies all
+// subscribers that a new coefficient set is in effect. Subscribers are invoked
+// outside the sensor lock so a callback may safely re-enter the sensor.
+func (s *Sensor) recordAndPublish(entry model.Calibration) {
+	s.mu.Lock()
+	s.history = append(s.history, entry)
+	subscribers := make([]CalibSubscriber, len(s.subscribers))
+	copy(subscribers, s.subscribers)
+	s.mu.Unlock()
+	for _, sub := range subscribers {
+		_ = sub.OnCalibration(entry)
+	}
 }
 
 func (s *Sensor) CalibrationHistory(sensorID string, limit int) []model.Calibration {
